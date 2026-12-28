@@ -1,0 +1,62 @@
+*{box-sizing:border-box}
+:root{font:14px "Segoe UI","Microsoft YaHei UI",sans-serif;color:#192942;background:#f3f6fa;--line:#dfe5ee;--accent:#2359cc;--muted:#63738a}
+#app{height:100vh;display:grid;grid-template-rows:72px 1fr 78px}
+header,footer,h2,button,.row,.target,.state,.checks label{display:flex;align-items:center;gap:9px}
+header,footer{background:white;padding:0 28px;border-bottom:1px solid var(--line)}
+.brand{display:grid;place-items:center;background:linear-gradient(140deg,#4087fc,#1d49bc);width:38px;height:38px;border-radius:11px;color:white}
+h1{font-size:21px;letter-spacing:-.6px;margin:0}b,h2>svg{color:var(--accent)}
+i{height:18px;width:1px;background:var(--line);margin:0 8px}
+header span,small,time{color:var(--muted)}
+button{border:1px solid #d6deea;background:white;cursor:pointer;border-radius:8px;padding:0 15px;height:38px;color:#32455f;font:inherit;justify-content:center;white-space:nowrap}
+button:hover:enabled{background:#eff5ff;border-color:#9dbcf6;color:var(--accent)}
+button:disabled,label:has(:disabled){opacity:.52;cursor:default}
+button svg,.target svg,.state svg{width:16px;height:16px;flex:none}
+.reload,.icon{margin-left:auto;border-color:transparent;color:var(--muted);padding:0 8px}
+main{display:grid;grid-template-columns:minmax(485px,1.62fr) minmax(280px,1fr);gap:20px;padding:22px 28px;min-height:0;overflow:auto}
+.left{display:flex;flex-direction:column;gap:18px;min-width:0}
+article{background:white;border:1px solid var(--line);border-radius:14px;padding:22px;box-shadow:0 2px 4px #23406704;flex:1;display:flex;flex-direction:column;justify-content:space-between}
+fieldset{border:none;margin:0;padding:0;min-width:0}
+h2{font-size:16px;margin:0 0 18px;line-height:24px}
+h2>svg{width:19px}
+.row{margin-bottom:12px}
+.row label{width:65px;color:#465670}
+.path{flex:1;min-width:0;padding:0 11px;font-size:13px;font-family:Consolas,"Microsoft YaHei UI",sans-serif;background:#fafbfd}
+.path span,.target span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:auto}
+.path svg:first-child{color:#8795aa}
+.icon{width:30px;height:30px}
+.target{border-top:1px solid #edf0f5;padding-top:13px;color:#456080;font-size:13px}
+.target button{height:33px;color:var(--accent);padding:0 10px}
+.warning,.warn{color:#a4660d}
+.formats,.checks{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+.formats button{height:72px;text-align:left;padding:0 14px;font-weight:600;gap:12px}
+.formats button>svg{width:23px;height:23px}
+.formats button:nth-child(2)>svg{color:#13916c}
+.formats .selected{background:#f3f7ff;border-color:#719ff5;color:#204fb2}
+small{display:block;font-size:12px;font-weight:400;margin-top:3px}
+.box{margin-left:auto;border:1px solid #c7d2e2;border-radius:5px;width:17px;height:17px;display:grid;place-items:center}
+.selected .box{background:var(--accent);color:white;border:none}
+.box svg{width:13px;stroke-width:3}
+.checks{margin:20px 0}
+.checks label{cursor:pointer}
+input{width:16px;height:16px;accent-color:var(--accent);margin:0}
+.logs{min-height:0;padding:0;overflow:hidden}
+.logs h2{margin:0;padding:16px 20px;border-bottom:1px solid var(--line)}
+.console{flex:1;overflow:auto;user-select:text;padding:16px 18px;background:#fbfcfe;color:#384b64;font:13px/1.75 Consolas,"Microsoft YaHei UI",sans-serif}
+.console div{display:flex;gap:12px;margin-bottom:7px;overflow-wrap:anywhere}
+time{color:#75839a;font-size:12px;white-space:nowrap;flex:none}
+.console span{min-width:0}
+.state{padding:15px 20px;border-top:1px solid var(--line);font-size:13px}
+em{border-radius:50%;width:8px;height:8px;background:currentColor}
+.state small{margin:0 0 0 auto}
+.ok{color:#07835b}.error{color:#bc3242}
+footer{border-top:1px solid var(--line);border-bottom:none}
+.primary{background:var(--accent);color:white;margin-left:auto;height:42px;width:156px;border:0;font-weight:600}
+.primary:hover:enabled{background:#1746ac;color:white}
+.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-height:740px){
+ #app{grid-template-rows:58px 1fr 60px}
+ main{padding:12px 20px;gap:14px}.left{gap:12px}
+ article{padding:14px 18px}h2{margin-bottom:10px}.row{margin-bottom:8px}
+ .checks{margin:12px 0;gap:9px}.formats button{height:60px}.target{padding-top:9px}
+}

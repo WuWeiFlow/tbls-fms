@@ -6,6 +6,10 @@ dbdoc/
 coverage.out
 *.sqlite3
 .envrc
+.env
+/.tmp-gocache/
+/deploy/docs/
+/deploy/tbls-fms.exe
 .go-version
 .tbls.yml
 *client_secrets.json*

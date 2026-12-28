@@ -1,0 +1,8 @@
+# The Linux image builds only the root Go CLI.
+desktop/
+deploy/generate.cmd
+deploy/generate.ps1
+deploy/docs/
+deploy/*.exe
+.tmp-gocache/
+**/.env
