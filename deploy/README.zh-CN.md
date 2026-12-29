@@ -6,7 +6,7 @@ Docker Hub，也不需要保留源代码或安装 Go。
 
 ## 一、首次发布镜像
 
-1. 将包含本部署配置的 PR 合并到 `main` 分支。
+1. 将代码合并到 `main` 后推送 `v` 开头的版本标签，或在 Actions 中手动触发发布。
 2. 打开 GitHub 仓库的 **Actions** 页面。
 3. 等待 **Publish GHCR image** 工作流执行成功。
 4. 打开 GitHub 个人主页，进入 **Packages**，选择 `tbls-fms`。
@@ -26,7 +26,9 @@ GHCR 首次发布的镜像默认为私有。以上第 4、5 步只需执行一�
 ├── .tbls.yml
 ├── compose.yml
 └── docs/
-    └── database/
+    ├── database/
+    ├── schema.xlsx
+    └── virtual-relation-warnings.log
 ```
 
 以前克隆的 `/root/db-doc/tbls-fms/` 源代码目录不再参与构建和运行，可以暂时保留，
@@ -34,34 +36,22 @@ GHCR 首次发布的镜像默认为私有。以上第 4、5 步只需执行一�
 
 ## 三、修改服务器 compose.yml
 
-先进入运行目录并备份原文件：
+升级现有部署时，先备份原文件。首次部署可跳过备份。
 
 ```bash
 cd /root/db-doc
 cp compose.yml compose.yml.bak
 ```
 
-将 `/root/db-doc/compose.yml` 的内容全部替换为本目录下
-[`compose.yml`](./compose.yml) 的内容：
+将本目录的 [`compose.yml`](./compose.yml) 复制到 `/root/db-doc/compose.yml`。
+已有的 `.tbls.yml` 可以继续使用。首次部署时，将 [`tbls.example.yml`](./tbls.example.yml)
+复制为 `.tbls.yml`，再按实际数据库调整。
 
-```yaml
-services:
-  tbls:
-    image: ghcr.io/wuweiflow/tbls-fms:v0.09
-    env_file:
-      - .env
-    working_dir: /work
-    volumes:
-      - ./.tbls.yml:/work/.tbls.yml:ro
-      - ./docs:/work/docs
-    command:
-      - doc
-      - --force
-      - --rm-dist
-```
+通过运行环境注入 `TBLS_DSN`，或按 [`.env.example`](./.env.example) 在运行目录创建
+`.env` 并填写数据库连接地址。请勿提交真实凭据。若变量未设置或为空，Compose 会在启动容器前报错。
 
-`.env`、`.tbls.yml` 和 `docs/` 不需要修改。数据库账号和密码仍然只保存在服务器的
-`.env` 中，不会提交到 GitHub。
+默认配置使用 `docPath: docs/database`。如果更改该目录，请同步修改 `compose.yml`
+中 `tbls out` 的 JSON 路径，并确保输出目录位于挂载的 `docs/` 下。
 
 `.tbls.yml` 的完整注释模板见 [`tbls.example.yml`](./tbls.example.yml)，其中包含
 FMS 自动关系、跨模块映射规则、手动指定关系、复合关系和多态关系示例。最终优先级为
@@ -88,10 +78,14 @@ docker compose pull tbls
 docker compose run --rm tbls
 ```
 
-第一条命令从 GHCR 下载配置中指定版本的 `tbls-fms` 镜像；第二条命令连接数据库并重新生成
-文档。由于命令中包含 `--rm-dist`，每次会先清理并完整重建 `docPath`（默认示例为
-`docs/database`），可避免首次启用前缀目录后旧的根目录单表文件残留。
-`docs/virtual-relation-warnings.log` 位于 `docPath` 同级，不会被该参数删除。
+`docker compose pull tbls` 从 GHCR 下载指定版本的镜像。
+`docker compose run --rm tbls` 分两步执行，两步都显式加载只读挂载的 `/work/.tbls.yml`。
+
+1. `tbls doc` 连接数据库，在 `docs/database/` 下生成 Markdown、ER 图和 `schema.json`。
+2. 文档生成成功后，`tbls out` 读取刚生成的 `schema.json`，自动导出 `docs/schema.xlsx`，无需再次查询数据库。
+
+**注意** 每次运行时，`--rm-dist` 会先清空并重建 `docPath` 目录。请勿在该目录手工维护文件。
+如果文档生成失败，Excel 导出会跳过，已有的 `docs/schema.xlsx` 仍是上次的结果。
 
 生产环境推荐固定版本号。发布新版本后，先将 `compose.yml` 中的版本号修改为
 新版本（例如从 `v0.09` 修改为 `v0.10`），再执行以上两条命令。若希望每次拉取都自动跟随最新版，
@@ -103,10 +97,13 @@ docker compose run --rm tbls
 docker compose run --rm tbls
 ```
 
-### 生成集中式 Excel 数据字典
+### 单独导出 Excel 数据字典
+
+如需单独导出 Excel，可覆盖容器入口直接运行 `tbls out`。该命令优先读取已有的
+`docs/database/schema.json`，文件不存在时才查询数据库。若需更新全部文档，请运行上面的默认命令。
 
 ```bash
-docker compose run --rm tbls out -t xlsx -o docs/schema.xlsx
+docker compose run --rm --entrypoint tbls tbls out --config /work/.tbls.yml -t xlsx -o docs/schema.xlsx
 ```
 
 生成的 `docs/schema.xlsx` 不再为每张数据库表创建独立工作表，而是集中为“模块清单”、

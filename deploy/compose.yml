@@ -1,13 +1,14 @@
 services:
   tbls:
     image: ghcr.io/wuweiflow/tbls-fms:v0.09
-    env_file:
-      - .env
+    environment:
+      TBLS_DSN: "${TBLS_DSN:?Set TBLS_DSN before running Compose}"
     working_dir: /work
     volumes:
       - ./.tbls.yml:/work/.tbls.yml:ro
       - ./docs:/work/docs
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - doc
-      - --force
-      - --rm-dist
+      - |
+        tbls doc --config /work/.tbls.yml --force --rm-dist &&
+        tbls out json:///work/docs/database/schema.json --config /work/.tbls.yml --format xlsx --out /work/docs/schema.xlsx
