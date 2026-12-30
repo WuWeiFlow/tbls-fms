@@ -177,14 +177,16 @@ lint:
 build:
 	go build -tags "timetzdata sqlite_fts5 sqlite_json1 minicore_disabled" -ldflags="$(BUILD_LDFLAGS)"
 
+# Tool versions are pinned because CI builds them with the Go version from go.mod
+# (setup-go sets GOTOOLCHAIN=local). Raise them together with the go directive.
 depsdev:
-	go install github.com/linyows/git-semv/cmd/git-semv@latest
-	go install github.com/Songmu/ghch/cmd/ghch@latest
+	go install github.com/linyows/git-semv/cmd/git-semv@v1.2.0
+	go install github.com/Songmu/ghch/cmd/ghch@v0.10.4
 	go install github.com/xo/usql@v0.19.24
-	go install github.com/Songmu/gocredits/cmd/gocredits@latest
-	go install github.com/securego/gosec/v2/cmd/gosec@latest
-	go install github.com/santhosh-tekuri/jsonschema/cmd/jv@latest
-	go install github.com/google/go-licenses/v2@latest
+	go install github.com/Songmu/gocredits/cmd/gocredits@v1.1.0
+	go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
+	go install github.com/santhosh-tekuri/jsonschema/cmd/jv@v0.7.0
+	go install github.com/google/go-licenses/v2@v2.0.1
 
 prerelease:
 	git pull origin --tag

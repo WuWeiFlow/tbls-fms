@@ -30,8 +30,9 @@ jobs:
           brew install sqlite3
 
       - name: Install
+        # Build this checkout. github.com/k1LoW/tbls@latest would fetch upstream tbls instead.
         run: |
-          go install github.com/k1LoW/tbls@latest
+          go install .
           tbls version
 
       - name: Run GoReleaser (dry-run)
@@ -65,8 +66,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Install
+        # Build this checkout. github.com/k1LoW/tbls@latest would fetch upstream tbls instead.
         run: |
-          go install github.com/k1LoW/tbls@latest
+          go install .
           tbls version
 
       - name: Run GoReleaser (dry-run)
@@ -107,8 +109,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Install
+        # Build this checkout. github.com/k1LoW/tbls@latest would fetch upstream tbls instead.
         run: |
-          go install github.com/k1LoW/tbls@latest
+          go install .
           tbls version
 
       - name: Run GoReleaser (dry-run)
