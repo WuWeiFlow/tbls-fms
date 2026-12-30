@@ -1,10 +1,18 @@
 <script setup>
 import {reactive,ref,nextTick,onMounted} from 'vue'
+import ConnectionDialog from './ConnectionDialog.vue'
 import {Database,FolderOpen,FileCog,RefreshCw,PlugZap,Play,Square,BookOpen,FileSpreadsheet,Network,Terminal,Trash2,SlidersHorizontal,Folder,Check,FileText,ScrollText,PenLine,ChevronRight,CircleAlert,LoaderCircle} from 'lucide-vue-next'
 
 const api=window.go.main.App
 const s=reactive({}),busy=ref(''),status=ref('等待操作'),tone=ref(''),logs=ref([]),panel=ref()
-const rows=[['env','连接文件',Database],['config','文档规则',FileCog],['output','输出目录',Folder]]
+const editing=ref(false)
+async function saved(path){
+ editing.value=false
+ s.env=path
+ log('数据库连接已保存。','ok')
+ await refresh(false)
+}
+const rows=[['config','文档规则',FileCog],['output','输出目录',Folder]]
 const formats=[['docs','数据库文档','Markdown · JSON',BookOpen],['excel','数据字典','Excel · XLSX',FileSpreadsheet]]
 const flags=[['er','完整 ER 图'],['compact','简化 ER 图'],['modules','模块视图'],['fresh','归档后重建']]
 function log(text,type=''){
@@ -36,13 +44,15 @@ async function run(check){
  tone.value=''
  status.value=check?'测试中':'生成中'
  try{
- const info=await api.Inspect(s)
- s.target=info.target;s.issue=info.issue
- if(s.issue)throw s.issue
+ if(!check){
+  const info=await api.Inspect(s)
+  s.target=info.target;s.issue=info.issue
+  if(s.issue)throw s.issue
+ }
  await api.Run(s,check)
  status.value=check?'连接成功':'生成完成'
  tone.value='ok'
- log(check?'连接成功，已读取数据源结构。':'已生成至 '+s.output,'ok')
+ log(check?'连接测试通过。':'已生成至 '+s.output,'ok')
  }catch(e){fail(e)}finally{busy.value=''}
 }
 onMounted(async()=>{
@@ -60,14 +70,19 @@ onMounted(async()=>{
 <main>
  <section class="left">
   <article>
-   <h2><ScrollText/>配置文件</h2>
+   <h2><ScrollText/>连接与配置</h2>
    <fieldset :disabled="!!busy">
+   <div class="row">
+    <label>数据库连接</label>
+    <button class="path" @click="editing=true" :title="s.target||'配置数据库连接'"><Database/><span>{{s.target||'配置数据库连接'}}</span>配置</button>
+    <button class="icon" title="配置数据库连接" @click="editing=true"><PenLine/></button>
+   </div>
    <div class="row" v-for="[key,label,icon] of rows" :key="key">
     <label>{{label}}</label>
     <button class="path" @click="pick(key)" :title="s[key]"><component :is="icon"/><span>{{s[key]||'选择路径'}}</span><FolderOpen/></button>
     <button class="icon" :title="key==='output'?'打开输出目录':'用记事本编辑'" @click="open(key==='output'?'folder':'edit',s[key])"><component :is="key==='output'?ChevronRight:PenLine"/></button>
    </div>
-   <div class="target" :class="{warning:s.issue}"><component :is="s.issue?CircleAlert:Database"/><span :title="s.issue||s.target">{{s.issue||s.target||'已读取数据源'}}</span>
+   <div class="target" :class="{warning:s.issue}"><component :is="s.issue?CircleAlert:FileText"/><span :title="s.issue||s.env">{{s.issue||s.env}}</span>
    <button @click="run(true)"><PlugZap/>测试连接</button></div>
    </fieldset>
   </article>
@@ -102,4 +117,5 @@ onMounted(async()=>{
  <button v-if="busy" class="primary" @click="api.Stop()"><Square/>停止任务</button>
  <button v-else class="primary" @click="run(false)" :disabled="!s.docs&&!s.excel"><Play fill="currentColor"/>开始生成</button>
 </footer>
+<ConnectionDialog v-if="editing" :settings="s" @saved="saved" @close="editing=false"/>
 </template>

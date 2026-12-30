@@ -19,7 +19,7 @@ fieldset{border:none;margin:0;padding:0;min-width:0}
 h2{font-size:16px;margin:0 0 18px;line-height:24px}
 h2>svg{width:19px}
 .row{margin-bottom:12px}
-.row label{width:65px;color:#465670}
+.row label{width:74px;color:#465670}
 .path{flex:1;min-width:0;padding:0 11px;font-size:13px;font-family:Consolas,"Microsoft YaHei UI",sans-serif;background:#fafbfd}
 .path span,.target span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:auto}
 .path svg:first-child{color:#8795aa}

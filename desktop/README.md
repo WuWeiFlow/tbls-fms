@@ -2,9 +2,9 @@
 
 复制 FMS-DBDoc.exe、.env 和 .tbls.yml 到同一可写目录即可。适用于 Windows x64，图形界面需要 WebView2 运行时。无需另带 tbls-fms.exe 或启动脚本。双击时控制台可能短暂闪现。
 
-1. 将服务器的 .env 和 .tbls.yml 复制到该目录。也可使用 deploy/.env.example 和 deploy/tbls.example.yml 作为模板。请勿提交包含密码的文件。
-2. .env 需包含一行完整的 `TBLS_DSN=my://用户名:密码@主机:3306/库名`。特殊字符按 URL 规则编码。只读取 TBLS_DSN，不解析 Docker Compose 变量引用或行尾注释。
-3. 双击 FMS-DBDoc.exe，确认输出目录，点击“测试连接”验证是否能读取数据库结构。测试使用临时目录，不会复用旧 schema.json。
+1. 将 .tbls.yml 放在程序目录（可用 deploy/tbls.example.yml 作为模板）。已有 .env 可直接复制过来。没有 .env 时，首次保存连接会创建它。
+2. 双击 FMS-DBDoc.exe，点击“数据库连接”一栏的“配置”。表单支持 MySQL、MariaDB、PostgreSQL 和 SQL Server，用户名和密码直接填写原文。高级设置可选择其他 .env 文件、填写 URL 查询参数或直接编辑完整 DSN。选择其他文件仅对本次运行有效。
+3. 弹窗中可先“测试连接”再“保存”。主界面和弹窗的连接测试只验证数据库连接和登录，超时设为 5 秒，不读取表结构，不修改 .env。测试通过不代表具备读取表结构的权限。本地 JSON 仅检查文件能否打开。保存时仅更新所选文件的 TBLS_DSN，例如 `TBLS_DSN=mysql://用户名:密码@主机:3306/库名`。旧版 `my://` 可继续读取，保存时统一写为 `mysql://`。表单自动编码凭据，自定义 DSN 需自行编码。请使用单行完整地址，桌面版不展开 Compose 变量引用。文件含明文凭据，请勿提交。
 4. 选择生成内容后点击“开始生成”。数据库文档包含 README.md 和 schema.json，Excel 文件名为 schema.xlsx。相对路径以规则文件所在目录为准。外部编辑配置后点击“重新加载”。本次选项不会回写配置文件。
 5. 默认覆盖同名文件，旧文件可能保留。勾选“归档后重建”时，原目录需包含 README.md 和 schema.json，且不能包含程序或配置文件。新文档生成成功后，原目录改名为带时间戳的备份。请为文档指定专用目录。
 

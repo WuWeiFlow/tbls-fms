@@ -17,15 +17,16 @@ import (
 )
 
 type Settings struct {
-	Env     string `json:"env"`
-	Config  string `json:"config"`
-	Output  string `json:"output"`
-	Docs    bool   `json:"docs"`
-	Excel   bool   `json:"excel"`
-	ER      bool   `json:"er"`
-	Compact bool   `json:"compact"`
-	Modules bool   `json:"modules"`
-	Fresh   bool   `json:"fresh"`
+	draftDSN string
+	Env      string `json:"env"`
+	Config   string `json:"config"`
+	Output   string `json:"output"`
+	Docs     bool   `json:"docs"`
+	Excel    bool   `json:"excel"`
+	ER       bool   `json:"er"`
+	Compact  bool   `json:"compact"`
+	Modules  bool   `json:"modules"`
+	Fresh    bool   `json:"fresh"`
 }
 type Info struct {
 	Settings
@@ -50,27 +51,32 @@ func read(s Settings) (map[string]any, string, error) {
 	if yaml.Unmarshal(data, &cfg) != nil || cfg == nil {
 		return nil, "", errors.New("请检查 YAML 格式")
 	}
-	data, err = os.ReadFile(s.Env)
+	dsn, err := connectionDSN(s)
+	return cfg, dsn, err
+}
+
+func connectionDSN(s Settings) (string, error) {
+	if s.draftDSN != "" {
+		return s.draftDSN, nil
+	}
+	data, err := os.ReadFile(s.Env)
 	if err != nil {
-		return cfg, "", errors.New("请将 .env 放入程序目录，或选择已有文件")
+		return "", errors.New("请配置数据库连接或选择已有 .env 文件")
 	}
 	if dsn := parseDSN(data); dsn != "" {
-		return cfg, dsn, nil
+		return dsn, nil
 	}
-	return cfg, "", errors.New("请在 .env 中填写 TBLS_DSN")
+	return "", errors.New("请配置数据库连接")
 }
 
 func parseDSN(data []byte) string {
 	// Only consume TBLS_DSN. Preserve dollar signs in URL credentials.
 	for _, line := range strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export ")), "=")
-		if !ok || strings.TrimSpace(k) != "TBLS_DSN" {
+		start, end, ok := envValue(line)
+		if !ok {
 			continue
 		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && (v[0] == '"' || v[0] == 39) && v[len(v)-1] == v[0] {
-			v = v[1 : len(v)-1]
-		}
+		v := line[start:end]
 		if v != "" && !strings.Contains(v, "USER:PASSWORD@HOST") {
 			return v
 		}
@@ -101,19 +107,24 @@ func (a *App) Inspect(s Settings) Info {
 	if u, e := url.Parse(dsn); e == nil && u.Scheme != "" {
 		if u.Scheme == "json" {
 			info.Target = "本地 JSON"
+		} else if name := engines[u.Scheme]; name != "" {
+			info.Target = name + " · " + u.Host + "  /  " + strings.TrimPrefix(u.Path, "/")
 		} else {
-			info.Target = u.Host + "  /  " + strings.TrimPrefix(u.Path, "/")
+			info.Target = "自定义数据源"
 		}
 	}
 	return info
 }
 
 func generate(ctx context.Context, exe string, s Settings, check bool, log func(string)) error {
+	if check {
+		return checkConnection(ctx, s)
+	}
 	cfg, dsn, err := read(s)
 	if err != nil {
 		return err
 	}
-	if !check && !s.Docs && !s.Excel {
+	if !s.Docs && !s.Excel {
 		return errors.New("请至少选择一种输出格式")
 	}
 	root := filepath.Dir(exe)
@@ -123,17 +134,15 @@ func generate(ctx context.Context, exe string, s Settings, check bool, log func(
 	}
 	defer os.RemoveAll(temp)
 	out := filepath.Clean(s.Output)
-	if check {
-		out = filepath.Join(temp, "check")
-	} else if !filepath.IsAbs(out) || filepath.Dir(out) == out {
+	if !filepath.IsAbs(out) || filepath.Dir(out) == out {
 		return errors.New("请选择专用的文档输出目录")
 	}
-	// Never use an existing schema for a connection check or Excel-only export.
+	// Never use an existing schema for an Excel-only export.
 	doc := out
 	if !s.Docs {
 		doc = filepath.Join(temp, "excel")
 	}
-	if !check && s.Docs && s.Fresh {
+	if s.Docs && s.Fresh {
 		if _, err = os.Stat(out); err == nil {
 			for _, file := range []string{"README.md", "schema.json"} {
 				if _, err = os.Stat(filepath.Join(out, file)); err != nil {
@@ -214,10 +223,6 @@ func generate(ctx context.Context, exe string, s Settings, check bool, log func(
 			return errors.New("执行失败，请检查连接、配置和文件访问权限")
 		}
 		return nil
-	}
-	if check {
-		log("正在读取数据源结构…")
-		return run("out", "-t", "json", "-o", filepath.Join(temp, "check.json"))
 	}
 	if err = os.MkdirAll(doc, 0755); err != nil {
 		return err

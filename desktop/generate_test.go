@@ -56,6 +56,14 @@ func TestGenerate(t *testing.T) {
 	if run(true) == nil {
 		t.Fatal("used cached schema")
 	}
+	s.draftDSN = "json://test.json"
+	if err := run(true); err != nil {
+		t.Fatal(err)
+	}
+	s.draftDSN = ""
+	if data, err := os.ReadFile(s.Env); err != nil || string(data) != "TBLS_DSN=json://missing.json" {
+		t.Fatal("testing a draft changed the saved connection")
+	}
 	s.Docs = false
 	if run(false) == nil {
 		t.Fatal("used stale schema for Excel")
