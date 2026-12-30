@@ -35,3 +35,5 @@ go test -v .
 ```
 
 集成测试只读取仓库里的 testdata/testdb.json。此构建面向远程数据库，未启用需要 CGO 的本地 SQLite 驱动。
+
+程序图标来自 desktop 目录下的 rsrc_windows_amd64.syso，go build 会自动链接，构建时无需其他工具。各尺寸的图形在 icon/icon.mjs 中绘制。修改后在 desktop 目录运行 `node icon/icon.mjs`，重新生成 icon/icon.ico 和 rsrc_windows_amd64.syso。生成需要 Microsoft Edge 和 MinGW 的 windres。
