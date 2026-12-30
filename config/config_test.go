@@ -84,7 +84,7 @@ func TestLoadFMSExampleConfig(t *testing.T) {
 	if !config.DetectVirtualRelations.Enabled || config.DetectVirtualRelations.Strategy != "fms" {
 		t.Errorf("unexpected virtual relation config: %#v", config.DetectVirtualRelations)
 	}
-	if got, want := len(config.DetectVirtualRelations.Rules), 3; got != want {
+	if got, want := len(config.DetectVirtualRelations.Rules), 4; got != want {
 		t.Fatalf("got %d virtual relation rules, want %d", got, want)
 	}
 	staffRule := config.DetectVirtualRelations.Rules[0]
@@ -93,6 +93,21 @@ func TestLoadFMSExampleConfig(t *testing.T) {
 	}
 	if staffRule.ParentTable != "pa_staff" || staffRule.ParentColumn != "id_" {
 		t.Errorf("unexpected staff mapping rule: %#v", staffRule)
+	}
+	selfRule := config.DetectVirtualRelations.Rules[3]
+	if !selfRule.SelfReference || selfRule.ParentTable != "" || selfRule.ParentColumn != "id_" ||
+		!reflect.DeepEqual(selfRule.Columns, []string{"parent_id"}) {
+		t.Errorf("unexpected self reference rule: %#v", selfRule)
+	}
+	d := config.DetectVirtualRelations
+	if d.SuffixMatch == nil || *d.SuffixMatch || !d.IgnoreIntegerWidth {
+		t.Errorf("unexpected fms switches: suffixMatch=%v ignoreIntegerWidth=%v", d.SuffixMatch, d.IgnoreIntegerWidth)
+	}
+	if got, want := d.Ignore, []VirtualRelationIgnore{{Tables: []string{"tmp_*", "temp_*", "*_bak*", "*_copy*"}}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got ignore %#v, want %#v", got, want)
+	}
+	if err := config.validate(); err != nil {
+		t.Errorf("example config must pass validation: %v", err)
 	}
 }
 

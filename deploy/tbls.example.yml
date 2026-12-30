@@ -1,11 +1,18 @@
 ---
 # tbls-fms 配置模板。复制为 .tbls.yml 后按实际数据库修改。
+# 需要支持 ignore、suffixMatch、ignoreIntegerWidth、selfReference 的 tbls-fms；
+# 旧版本读到 selfReference 规则会报错退出，不会生成错误的文档。
 
 # 建议通过环境变量提供连接信息，避免将密码提交到 Git。
 dsn: ${TBLS_DSN}
 docPath: docs/database
 # 虚拟关系告警会同时输出到控制台和 docs/virtual-relation-warnings.log。
 # 日志位于 docPath 目录的同级，并在每次执行时覆盖。
+
+# 不想出现在文档里的表，连同它们的关系一起去掉（ER 图、Excel 中也不再出现）。
+# 支持通配符，写法见下方 detectVirtualRelations.ignore 的说明。
+# 只想保留表、但不生成自动关系时，用 detectVirtualRelations.ignore。
+# exclude: ['tmp_*', '*_bak*']
 
 # ER 图同时保留完整版和简化版：
 # - schema.svg：完整图，保持 tbls 原有行为；
@@ -63,23 +70,57 @@ tableDirectories:
   # 表名没有 separator 时放入该目录；不能使用 .、.. 或包含路径分隔符。
   fallback: other
 
-# 符合 FMS 规则的关系会自动生成：
-# sr_order_hrs.order_id -> sr_order.id_
-# 唯一的跨模块表名后缀也会自动生成：
-# sr_order.asset_id -> eq_asset.id_
+# 虚拟关系（数据库里没有外键、由配置推出的关系）有以下来源，同一个字段按优先级取第一个：
+#   1. 数据库外键、relations 手动指定：始终生效；
+#   2. detectVirtualRelations.ignore：屏蔽 3、4 会生成的关系；
+#   3. detectVirtualRelations.rules：按字段名映射到固定的父表；
+#   4. FMS 自动识别：按表名和字段名推断。
+# 同一张表中未被高优先级关系占用的其他字段，仍会继续按低优先级识别。
+# 自动生成的关系不对时：不需要这条关系，写进 ignore；应当指向别的表，在 relations 里写正确的那条。
+# 最终输出会按子表统一分组；同一张表内保持手动 > rules > 自动的顺序。
 detectVirtualRelations:
+  # 必须为 true，rules 和自动识别才会执行。
   enabled: true
+  # fms：子表第一个下划线前的前缀作为模块，字段名去掉 _id 作为实体，父表为“模块_实体”，父字段为 id_。
+  # 例如 sr_order_hrs.order_id -> sr_order.id_。只有父字段是主键、且两边类型一致时才生成。
   strategy: fms
-  # 仅控制 FMS 自动识别关系在 ER 图边线上的文字。
+  # 同模块找不到父表时，fms 默认还会在全库找唯一一张以该实体名结尾的表，
+  # 例如 sr_order.asset_id -> eq_asset.id_。这种跨模块猜测容易出错，模板默认关闭；
+  # 跨模块的公共字段（如 create_by、proj_id）请写在 rules 里。改为 true 或删除本行即恢复。
+  suffixMatch: false
+  # 比较类型时忽略整数的显示宽度：bigint(20) 与 bigint(25) 视为同一类型（MySQL 中宽度不影响取值范围）。
+  # 对 rules 和自动识别都生效；bigint 与 bigint unsigned、int 与 bigint 仍视为不同类型。
+  ignoreIntegerWidth: true
+  # 自动识别关系的说明文字，显示在 ER 图的关系线上和 Excel「关系清单」的「关系说明」列。
   # 可用变量：{childTable}、{childColumn}、{parentTable}、{parentColumn}、
   # {cardinality}、{parentCardinality}。基数会缩写为 0..1、1、0..N、1..N。
+  # 保留结尾的 (Auto)，便于在 Excel 中筛出自动识别的关系复查。
   # rules[].def 和 relations[].def 仍分别控制映射规则和手动关系的文字。
   autoRelationDef: "{cardinality} : {parentCardinality} → {parentTable} (Auto)"
 
+  # 不需要的自动关系。rules 和自动识别生成的都会被拦下；数据库外键和 relations 不受影响。
+  # 每一项可以组合以下条件，至少写一项，写了的条件都要满足：
+  #   tables       子表名，支持通配符；
+  #   columns      子表字段名，需写完整的字段名；
+  #   parentTable  父表名，支持通配符。
+  # 通配符只有三种：* 任意个字符（可以为 0 个），? 0 或 1 个字符，. 恰好 1 个字符；不支持正则。
+  # 例如 '*_copy.' 匹配 _copy 后面恰好一个字符（如 _copy1 至 _copy9）；'*_bak*' 匹配 _bak、_bak_1321、_bak20230808 等。
+  # 被拦下的字段不会再用更低优先级的方式识别，规则对它的类型不匹配告警也不再输出。
+  # 某一项没有拦下任何关系时会写进告警日志，可据此删除过期条目（配置了顶层 include、exclude 时不做此项检查）。
+  ignore:
+    # 备份、临时表不生成自动关系，例如 sr_order_bak_20240101、eq_asset_copy1、tmp_rows。
+    - tables: ['tmp_*', 'temp_*', '*_bak*', '*_copy*']
+    # 屏蔽某张表的某个字段：
+    # - tables: [eq_certificate]
+    #   columns: [asset_id]
+    # 任何表都不自动连到某张父表：
+    # - parentTable: sys_object
+
   # 无法仅凭名称可靠推导、但会在多张表重复出现的关系写在 rules 中。
   # tables 和 excludeTables 支持通配符；不写 tables 时匹配所有含该字段的表。
-  # 父字段必须是主键，且子字段与父字段的数据库类型必须一致。
+  # 父字段必须是主键，且子字段与父字段的数据库类型必须一致（整数显示宽度见 ignoreIntegerWidth）。
   # 不符合条件的单条关系会跳过并输出中文警告，不会中断整次文档生成。
+  # 两条规则把同一字段映射到不同父表时会报错退出，请用 tables、excludeTables 把范围隔开。
   rules:
     - columns: [create_by, report_by, worker_id]
       parentTable: pa_staff
@@ -96,6 +137,15 @@ detectVirtualRelations:
       parentColumn: id_
       def: "MAPPED: business type"
 
+    # 自关联：selfReference 为 true 时父表就是子表本身，此时不写 parentTable。
+    # 一条规则覆盖所有含 parent_id 的表；没有 id_ 主键或类型不一致的表会跳过并告警。
+    # BI 模块（kbi_*）的主键是 id 而不是 id_，这里排除，避免无用的告警。
+    - columns: [parent_id]
+      selfReference: true
+      parentColumn: id_
+      excludeTables: ['kbi_*']
+      def: "MAPPED: parent"
+
     # 可选的表范围示例：只匹配 sr_ 开头、且不是历史表的 category_id。
     # - tables: [sr_*]
     #   excludeTables: [sr_history_*]
@@ -103,9 +153,8 @@ detectVirtualRelations:
     #   parentTable: sys_category
     #   parentColumn: id_
 
-# 最终优先级：relations 手动指定 > rules 映射规则 > FMS 自动识别。
-# 同一张表中未被高优先级关系占用的其他字段，仍会继续按低优先级识别。
-# 最终输出会按子表统一分组；同一张表内保持手动 > rules > 自动的顺序。
+# 手动指定的关系优先级最高，ignore 不会屏蔽它们。
+# 写进 relations 的字段不再参与 rules 和自动识别；同一字段可以写多条（多态关系）。
 relations:
   # 非标准关系示例：字段名无法按 FMS 规则推导。
   # - table: sr_order_hrs
