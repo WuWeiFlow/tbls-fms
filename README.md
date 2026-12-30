@@ -1168,7 +1168,7 @@ A commented FMS configuration template is available at
 
 The FMS fork is also published as `ghcr.io/wuweiflow/tbls-fms:latest`.
 Versioned Git tags publish matching image tags, for example
-`ghcr.io/wuweiflow/tbls-fms:v0.09`.
+`ghcr.io/wuweiflow/tbls-fms:v0.10`.
 See the [Chinese server deployment guide](deploy/README.zh-CN.md) for a
 Docker Hub-independent setup.
 

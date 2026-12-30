@@ -1,6 +1,6 @@
 services:
   tbls:
-    image: ghcr.io/wuweiflow/tbls-fms:v0.09
+    image: ghcr.io/wuweiflow/tbls-fms:v0.10
     environment:
       TBLS_DSN: "${TBLS_DSN:?Set TBLS_DSN before running Compose}"
     working_dir: /work
