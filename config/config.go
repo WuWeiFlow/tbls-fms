@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -163,10 +164,15 @@ type AdditionalComment struct {
 }
 
 type DetectVirtualRelations struct {
-	Enabled         bool                  `yaml:"enabled,omitempty"`
-	Strategy        string                `yaml:"strategy,omitempty"`
-	AutoRelationDef string                `yaml:"autoRelationDef,omitempty"`
-	Rules           []VirtualRelationRule `yaml:"rules,omitempty"`
+	Enabled         bool   `yaml:"enabled,omitempty"`
+	Strategy        string `yaml:"strategy,omitempty"`
+	AutoRelationDef string `yaml:"autoRelationDef,omitempty"`
+	// SuffixMatch controls the unique table suffix fallback of the fms strategy. nil keeps it enabled.
+	SuffixMatch *bool `yaml:"suffixMatch,omitempty"`
+	// IgnoreIntegerWidth treats integer types that differ only in display width, such as bigint(20) and bigint(25), as the same type.
+	IgnoreIntegerWidth bool                    `yaml:"ignoreIntegerWidth,omitempty"`
+	Rules              []VirtualRelationRule   `yaml:"rules,omitempty"`
+	Ignore             []VirtualRelationIgnore `yaml:"ignore,omitempty"`
 }
 
 // VirtualRelationRule maps recurring child columns to one parent key.
@@ -176,7 +182,17 @@ type VirtualRelationRule struct {
 	Columns       []string `yaml:"columns"`
 	ParentTable   string   `yaml:"parentTable"`
 	ParentColumn  string   `yaml:"parentColumn"`
-	Def           string   `yaml:"def,omitempty"`
+	// SelfReference maps the columns to ParentColumn of the same table. ParentTable must be empty.
+	SelfReference bool   `yaml:"selfReference,omitempty"`
+	Def           string `yaml:"def,omitempty"`
+}
+
+// VirtualRelationIgnore suppresses relations that mapping rules or automatic detection would generate.
+// Every specified condition must match. Tables and ParentTable accept wildcards.
+type VirtualRelationIgnore struct {
+	Tables      []string `yaml:"tables,omitempty"`
+	Columns     []string `yaml:"columns,omitempty"`
+	ParentTable string   `yaml:"parentTable,omitempty"`
 }
 
 // Option function change Config.
@@ -414,6 +430,14 @@ func (c *Config) validate() error {
 	if c.ModuleViewpoints.Enabled && strings.ContainsAny(c.ModuleViewpoints.Separator, `/\\`) {
 		return errors.New("moduleViewpoints.separator must not contain path separators")
 	}
+	if c.DetectVirtualRelations.SuffixMatch != nil && c.DetectVirtualRelations.Strategy != "fms" {
+		return errors.New("detectVirtualRelations.suffixMatch is only supported by the fms strategy")
+	}
+	for i, ignore := range c.DetectVirtualRelations.Ignore {
+		if len(ignore.Tables) == 0 && len(ignore.Columns) == 0 && ignore.ParentTable == "" {
+			return fmt.Errorf("detectVirtualRelations.ignore[%d] must specify tables, columns, or parentTable", i)
+		}
+	}
 	if c.TableDirectories.Enabled {
 		if strings.ContainsAny(c.TableDirectories.Separator, `/\\`) {
 			return errors.New("tableDirectories.separator must not contain path separators")
@@ -547,22 +571,25 @@ func (c *Config) ModifySchema(s *schema.Schema) error {
 	}
 	var strategy *NamingStrategy
 	var detectedRelations []*schema.Relation
+	var ignores *virtualRelationIgnores
+	var virtualRelationWarnings []string
 	if c.DetectVirtualRelations.Enabled {
 		var err error
 		strategy, err = SelectNamingStrategy(c.DetectVirtualRelations.Strategy)
 		if err != nil {
 			return err
 		}
-		warnings, err := mergeVirtualRelationRules(s, c.DetectVirtualRelations.Rules)
-		for _, warning := range warnings {
-			fmt.Fprintf(os.Stderr, "警告：%s\n", warning)
-		}
-		warningLogPath, warningLogErr := c.writeVirtualRelationWarnings(warnings)
-		if warningLogErr != nil {
-			fmt.Fprintf(os.Stderr, "警告：无法写入虚拟关系告警日志：%v\n", warningLogErr)
-		} else if len(warnings) > 0 && warningLogPath != "" {
-			fmt.Fprintf(os.Stderr, "虚拟关系告警日志：%s\n", warningLogPath)
-		}
+		// Unused ignore entries are only known after automatic detection, so the
+		// warning log is written once, on every later return path.
+		defer func() {
+			c.reportVirtualRelationWarnings(virtualRelationWarnings)
+		}()
+		c.DetectVirtualRelations.applyStrategyOptions(strategy)
+		ignores = newVirtualRelationIgnores(s, c.DetectVirtualRelations.Ignore)
+		virtualRelationWarnings, err = mergeVirtualRelationRules(s, c.DetectVirtualRelations.Rules, virtualRelationOptions{
+			ignores:            ignores,
+			ignoreIntegerWidth: c.DetectVirtualRelations.IgnoreIntegerWidth,
+		})
 		if err != nil {
 			return err
 		}
@@ -571,7 +598,11 @@ func (c *Config) ModifySchema(s *schema.Schema) error {
 		return err
 	}
 	if c.DetectVirtualRelations.Enabled {
-		detectedRelations = mergeDetectedRelations(s, strategy, c.DetectVirtualRelations.AutoRelationDef)
+		detectedRelations = mergeDetectedRelations(s, strategy, ignores, c.DetectVirtualRelations.AutoRelationDef)
+		// With include/exclude filters, entries for filtered tables would be reported as unused.
+		if len(c.Include) == 0 && len(c.Exclude) == 0 && len(c.includeLabels) == 0 {
+			virtualRelationWarnings = append(virtualRelationWarnings, ignores.unusedWarnings()...)
+		}
 		if !c.Format.Sort {
 			sortRelationsByChildTable(s)
 		}
@@ -689,7 +720,13 @@ func (c *Config) ModifySchema(s *schema.Schema) error {
 	return nil
 }
 
-func mergeVirtualRelationRules(s *schema.Schema, rules []VirtualRelationRule) ([]string, error) {
+// virtualRelationOptions carries detectVirtualRelations settings used by mapping rules.
+type virtualRelationOptions struct {
+	ignores            *virtualRelationIgnores
+	ignoreIntegerWidth bool
+}
+
+func mergeVirtualRelationRules(s *schema.Schema, rules []VirtualRelationRule, opts virtualRelationOptions) ([]string, error) {
 	explicitRelationColumns := relationColumns(s.Relations)
 	mappedRelations := map[*schema.Column]*schema.Relation{}
 	orderedRelations := []*schema.Relation{}
@@ -699,23 +736,35 @@ func mergeVirtualRelationRules(s *schema.Schema, rules []VirtualRelationRule) ([
 		if len(rule.Columns) == 0 {
 			return warnings, fmt.Errorf("virtual relation rule %d: columns must not be empty", i+1)
 		}
-		if rule.ParentTable == "" || rule.ParentColumn == "" {
+		if rule.SelfReference {
+			if rule.ParentTable != "" {
+				return warnings, fmt.Errorf("virtual relation rule %d: parentTable must be empty when selfReference is true", i+1)
+			}
+			if rule.ParentColumn == "" {
+				return warnings, fmt.Errorf("virtual relation rule %d: parentColumn is required", i+1)
+			}
+		} else if rule.ParentTable == "" || rule.ParentColumn == "" {
 			return warnings, fmt.Errorf("virtual relation rule %d: parentTable and parentColumn are required", i+1)
 		}
 
-		parentTable, err := s.FindTableByName(rule.ParentTable)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：未找到父表 %s，已跳过该规则", i+1, rule.ParentTable))
-			continue
-		}
-		parentColumn, err := parentTable.FindColumnByName(rule.ParentColumn)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：未找到父字段 %s.%s，已跳过该规则", i+1, parentTable.Name, rule.ParentColumn))
-			continue
-		}
-		if !parentColumn.PK {
-			warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：父字段 %s.%s 不是主键，已跳过该规则", i+1, parentTable.Name, parentColumn.Name))
-			continue
+		var ruleParentTable *schema.Table
+		var ruleParentColumn *schema.Column
+		if !rule.SelfReference {
+			parentTable, err := s.FindTableByName(rule.ParentTable)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：未找到父表 %s，已跳过该规则", i+1, rule.ParentTable))
+				continue
+			}
+			parentColumn, err := parentTable.FindColumnByName(rule.ParentColumn)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：未找到父字段 %s.%s，已跳过该规则", i+1, parentTable.Name, rule.ParentColumn))
+				continue
+			}
+			if !parentColumn.PK {
+				warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：父字段 %s.%s 不是主键，已跳过该规则", i+1, parentTable.Name, parentColumn.Name))
+				continue
+			}
+			ruleParentTable, ruleParentColumn = parentTable, parentColumn
 		}
 
 		matched := false
@@ -729,14 +778,30 @@ func mergeVirtualRelationRules(s *schema.Schema, rules []VirtualRelationRule) ([
 					continue
 				}
 				matched = true
-				if table == parentTable {
-					continue
-				}
 				if _, exists := explicitRelationColumns[column]; exists {
 					// Database and relations: entries have the highest priority.
 					continue
 				}
-				if !sameColumnType(column, parentColumn) {
+				parentTable, parentColumn := ruleParentTable, ruleParentColumn
+				if rule.SelfReference {
+					parentTable = table
+					parentColumn, err = table.FindColumnByName(rule.ParentColumn)
+					if err != nil || !parentColumn.PK {
+						if !opts.ignores.suppress(table, column, table) {
+							warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：%s 没有主键字段 %s，已跳过该关系", i+1, table.Name, rule.ParentColumn))
+						}
+						continue
+					}
+					if parentColumn == column {
+						continue
+					}
+				} else if table == parentTable {
+					continue
+				}
+				if opts.ignores.suppress(table, column, parentTable) {
+					continue
+				}
+				if !sameColumnType(column, parentColumn, opts.ignoreIntegerWidth) {
 					warnings = append(warnings, fmt.Sprintf("虚拟关系规则 %d：字段类型不匹配：%s.%s（%s）与 %s.%s（%s），已跳过该关系",
 						i+1, table.Name, column.Name, column.Type, parentTable.Name, parentColumn.Name, parentColumn.Type))
 					continue
@@ -784,25 +849,103 @@ func mergeVirtualRelationRules(s *schema.Schema, rules []VirtualRelationRule) ([
 }
 
 func virtualRelationRuleMatchesTable(s *schema.Schema, rule VirtualRelationRule, tableName string) bool {
+	if len(rule.Tables) > 0 && !matchesTablePatterns(s, rule.Tables, tableName) {
+		return false
+	}
+	return !matchesTablePatterns(s, rule.ExcludeTables, tableName)
+}
+
+func matchesTablePatterns(s *schema.Schema, patterns []string, tableName string) bool {
 	normalizedTableName := s.NormalizeTableName(tableName)
-	if len(rule.Tables) > 0 {
-		matched := false
-		for _, pattern := range rule.Tables {
-			if wildcard.Match(s.NormalizeTableName(pattern), normalizedTableName) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
+	for _, pattern := range patterns {
+		if wildcard.Match(s.NormalizeTableName(pattern), normalizedTableName) {
+			return true
 		}
 	}
-	for _, pattern := range rule.ExcludeTables {
-		if wildcard.Match(s.NormalizeTableName(pattern), normalizedTableName) {
-			return false
+	return false
+}
+
+// virtualRelationIgnores applies detectVirtualRelations.ignore to rule matches and
+// automatic detection. It remembers which entries suppressed a relation and which
+// child columns were suppressed, so lower-priority sources do not retry them.
+type virtualRelationIgnores struct {
+	schema     *schema.Schema
+	entries    []VirtualRelationIgnore
+	used       []bool
+	suppressed map[*schema.Column]struct{}
+}
+
+func newVirtualRelationIgnores(s *schema.Schema, entries []VirtualRelationIgnore) *virtualRelationIgnores {
+	if len(entries) == 0 {
+		return nil
+	}
+	return &virtualRelationIgnores{
+		schema:     s,
+		entries:    entries,
+		used:       make([]bool, len(entries)),
+		suppressed: map[*schema.Column]struct{}{},
+	}
+}
+
+// suppress reports whether the candidate relation is ignored. Matching entries are
+// marked as used, and the child column is not retried by lower-priority sources.
+func (ri *virtualRelationIgnores) suppress(table *schema.Table, column *schema.Column, parentTable *schema.Table) bool {
+	if ri == nil {
+		return false
+	}
+	suppressed := false
+	for i, entry := range ri.entries {
+		if ri.entryMatches(entry, table, column, parentTable) {
+			ri.used[i] = true
+			suppressed = true
 		}
+	}
+	if suppressed {
+		ri.suppressed[column] = struct{}{}
+	}
+	return suppressed
+}
+
+func (ri *virtualRelationIgnores) isSuppressed(column *schema.Column) bool {
+	if ri == nil {
+		return false
+	}
+	_, ok := ri.suppressed[column]
+	return ok
+}
+
+func (ri *virtualRelationIgnores) unusedWarnings() []string {
+	if ri == nil {
+		return nil
+	}
+	warnings := []string{}
+	for i, used := range ri.used {
+		if !used {
+			warnings = append(warnings, fmt.Sprintf("虚拟关系忽略项 %d：未拦截任何关系，可能已过期", i+1))
+		}
+	}
+	return warnings
+}
+
+func (ri *virtualRelationIgnores) entryMatches(entry VirtualRelationIgnore, table *schema.Table, column *schema.Column, parentTable *schema.Table) bool {
+	if len(entry.Tables) > 0 && !matchesTablePatterns(ri.schema, entry.Tables, table.Name) {
+		return false
+	}
+	if len(entry.Columns) > 0 && !lo.Contains(entry.Columns, column.Name) {
+		return false
+	}
+	if entry.ParentTable != "" && !matchesTablePatterns(ri.schema, []string{entry.ParentTable}, parentTable.Name) {
+		return false
 	}
 	return true
+}
+
+// applyStrategyOptions applies detectVirtualRelations switches to the selected naming strategy.
+func (d DetectVirtualRelations) applyStrategyOptions(strategy *NamingStrategy) {
+	strategy.IgnoreIntegerWidth = d.IgnoreIntegerWidth
+	if d.SuffixMatch != nil && !*d.SuffixMatch {
+		strategy.AllowUniqueTableSuffix = false
+	}
 }
 
 func relationColumns(relations []*schema.Relation) map[*schema.Column]struct{} {
@@ -819,6 +962,18 @@ func sortRelationsByChildTable(s *schema.Schema) {
 	sort.SliceStable(s.Relations, func(i, j int) bool {
 		return s.Relations[i].Table.Name < s.Relations[j].Table.Name
 	})
+}
+
+func (c *Config) reportVirtualRelationWarnings(warnings []string) {
+	for _, warning := range warnings {
+		fmt.Fprintf(os.Stderr, "警告：%s\n", warning)
+	}
+	warningLogPath, err := c.writeVirtualRelationWarnings(warnings)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "警告：无法写入虚拟关系告警日志：%v\n", err)
+	} else if len(warnings) > 0 && warningLogPath != "" {
+		fmt.Fprintf(os.Stderr, "虚拟关系告警日志：%s\n", warningLogPath)
+	}
 }
 
 func (c *Config) writeVirtualRelationWarnings(warnings []string) (string, error) {
@@ -845,8 +1000,17 @@ func (c *Config) writeVirtualRelationWarnings(warnings []string) (string, error)
 	return logPath, nil
 }
 
-func sameColumnType(column, parentColumn *schema.Column) bool {
-	return strings.EqualFold(strings.TrimSpace(column.Type), strings.TrimSpace(parentColumn.Type))
+// integerDisplayWidth matches the display width of MySQL integer types, such as the (20) in bigint(20) unsigned.
+var integerDisplayWidth = regexp.MustCompile(`(?i)^(tinyint|smallint|mediumint|integer|int|bigint)\s*\(\s*\d+\s*\)`)
+
+func sameColumnType(column, parentColumn *schema.Column, ignoreIntegerWidth bool) bool {
+	childType := strings.TrimSpace(column.Type)
+	parentType := strings.TrimSpace(parentColumn.Type)
+	if ignoreIntegerWidth {
+		childType = integerDisplayWidth.ReplaceAllString(childType, "$1")
+		parentType = integerDisplayWidth.ReplaceAllString(parentType, "$1")
+	}
+	return strings.EqualFold(childType, parentType)
 }
 
 // MergeAdditionalData merge relations: comments: to schema.Schema.
@@ -1066,7 +1230,7 @@ func mergeAdditionalComments(s *schema.Schema, comments []AdditionalComment) (er
 	return nil
 }
 
-func mergeDetectedRelations(s *schema.Schema, strategy *NamingStrategy, defTemplates ...string) []*schema.Relation {
+func mergeDetectedRelations(s *schema.Schema, strategy *NamingStrategy, ignores *virtualRelationIgnores, defTemplates ...string) []*schema.Relation {
 	defTemplate := "Detected Relation"
 	if len(defTemplates) > 0 && defTemplates[0] != "" {
 		defTemplate = defTemplates[0]
@@ -1081,9 +1245,16 @@ func mergeDetectedRelations(s *schema.Schema, strategy *NamingStrategy, defTempl
 				// precedence over heuristic detection for the same child column.
 				continue
 			}
+			if ignores.isSuppressed(c) {
+				// A mapping rule for this column was ignored; do not guess another parent.
+				continue
+			}
 
 			parentTable, parentColumn, ok := findDetectedRelationParent(s, t, c, strategy)
 			if !ok {
+				continue
+			}
+			if ignores.suppress(t, c, parentTable) {
 				continue
 			}
 
@@ -1162,7 +1333,7 @@ func validDetectedParentColumn(childColumn, parentColumn *schema.Column, strateg
 	if strategy.RequireParentPK && !parentColumn.PK {
 		return false
 	}
-	return !strategy.RequireSameType || sameColumnType(childColumn, parentColumn)
+	return !strategy.RequireSameType || sameColumnType(childColumn, parentColumn, strategy.IgnoreIntegerWidth)
 }
 
 func matchLength(s []string, e string) (int, bool) {

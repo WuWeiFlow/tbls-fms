@@ -1034,7 +1034,13 @@ column must be a primary key and its database type must match the child column.
 If no valid same-module table exists, `fms` also accepts one unique table whose
 name ends with the referenced entity. For example, `sr_order.asset_id` can be
 detected as `eq_asset.id_`. If several valid suffix matches exist, no relation
-is generated because the result would be ambiguous.
+is generated because the result would be ambiguous. Set `suffixMatch: false`
+to turn this fallback off and detect same-module parents only.
+
+`ignoreIntegerWidth: true` treats integer types that differ only in display
+width, such as `bigint(20)` and `bigint(25)`, as the same type. It applies to
+both automatic detection and mapping rules; `bigint` and `bigint unsigned` still
+differ.
 
 Recurring cross-module conventions that cannot be inferred from names can be
 configured once in `detectVirtualRelations.rules`. `tables` and
@@ -1069,14 +1075,51 @@ relations. It supports `{childTable}`, `{childColumn}`, `{parentTable}`, and
 `0..N : 1 → sr_order (Auto)`. Mapping rules and manual relations continue to use
 their own `rules[].def` and `relations[].def` values.
 
+A rule with `selfReference: true` maps the listed columns to `parentColumn` of
+the same table, so one rule covers tree columns in every table. Omit
+`parentTable` in such a rule. Tables without that primary key column are
+skipped with a warning.
+
+```yaml
+detectVirtualRelations:
+  rules:
+    - columns: [parent_id]
+      selfReference: true
+      parentColumn: id_
+```
+
+`detectVirtualRelations.ignore` suppresses relations that mapping rules or
+automatic detection would generate. An entry can combine `tables` (child table
+wildcards), `columns`, and `parentTable` (wildcard); at least one is required,
+and all specified conditions must match. A suppressed column is not retried by
+lower-priority sources, and the type mismatch warning for it is not reported.
+Database foreign keys and `relations:` entries are never suppressed; write the
+correct parent in `relations:` when a detected relation points to the wrong
+table.
+
+```yaml
+detectVirtualRelations:
+  enabled: true
+  strategy: fms
+  ignore:
+    - tables: [tmp_*, "*_bak*"]   # no automatic relations for backup tables
+    - tables: [eq_certificate]
+      columns: [asset_id]
+    - parentTable: sys_object     # never link automatically to sys_object
+```
+
+An entry that suppresses nothing is reported in the warning log described
+below, so stale entries can be removed. This check is skipped when tables are
+filtered with `include`, `exclude`, or labels.
+
 The priority for the same child column is:
-`relations:` (manual or polymorphic) > `detectVirtualRelations.rules` >
-automatic detection. Other columns in the same table remain eligible for lower
-priority rules. Mapping rules validate that the parent column is a primary key
-and that both column types match. Missing targets, non-primary parent columns,
-unmatched columns, and type mismatches are skipped with a warning. Conflicting
-mapping rules still fail the command so that an arbitrary relationship is never
-documented.
+`relations:` (manual or polymorphic) > `detectVirtualRelations.ignore` >
+`detectVirtualRelations.rules` > automatic detection. Other columns in the same
+table remain eligible for lower priority rules. Mapping rules validate that the
+parent column is a primary key and that both column types match. Missing
+targets, non-primary parent columns, unmatched columns, and type mismatches are
+skipped with a warning. Conflicting mapping rules still fail the command so that
+an arbitrary relationship is never documented.
 
 After all three sources are merged, relations are stably grouped by child table
 in the generated schema. Relations for the same table stay together, while

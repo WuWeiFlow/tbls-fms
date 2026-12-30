@@ -167,7 +167,7 @@ func TestMergeDetectedRelations_FMS(t *testing.T) {
 		{Name: "sr_customer", Columns: []*schema.Column{customerID}},
 	}}
 
-	mergeDetectedRelations(s, strategy)
+	mergeDetectedRelations(s, strategy, nil)
 
 	if len(s.Relations) != 1 {
 		t.Fatalf("got %d detected relations, want 1", len(s.Relations))
@@ -211,7 +211,7 @@ func TestMergeDetectedRelations_FMSExplicitRelationTakesPrecedence(t *testing.T)
 	}
 	manualRelation := s.Relations[0]
 
-	mergeDetectedRelations(s, strategy)
+	mergeDetectedRelations(s, strategy, nil)
 
 	if len(s.Relations) != 2 {
 		t.Fatalf("got %d relations, want manual relation plus one detected relation", len(s.Relations))

@@ -43,10 +43,10 @@ func TestVirtualRelationPriority(t *testing.T) {
 	if _, err := mergeVirtualRelationRules(s, []VirtualRelationRule{
 		{Columns: []string{"asset_id"}, ParentTable: "eq_asset", ParentColumn: "id_"},
 		{Columns: []string{"create_by"}, ParentTable: "pa_staff", ParentColumn: "id_"},
-	}); err != nil {
+	}, virtualRelationOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	mergeDetectedRelations(s, strategy)
+	mergeDetectedRelations(s, strategy, nil)
 
 	if got, want := len(s.Relations), 3; got != want {
 		t.Fatalf("got %d relations, want %d", got, want)
@@ -69,7 +69,7 @@ func TestMergeVirtualRelationRulesConflict(t *testing.T) {
 	_, err := mergeVirtualRelationRules(s, []VirtualRelationRule{
 		{Columns: []string{"staff_team_id"}, ParentTable: "org_staff_structure", ParentColumn: "id_"},
 		{Columns: []string{"staff_team_id"}, ParentTable: "legacy_team", ParentColumn: "id_"},
-	})
+	}, virtualRelationOptions{})
 	if err == nil || !strings.Contains(err.Error(), "conflicting virtual relation rules for sr_order.staff_team_id") {
 		t.Fatalf("got error %v, want mapping conflict", err)
 	}
@@ -96,7 +96,7 @@ func TestMergeVirtualRelationRulesPreservesManualPolymorphicRelations(t *testing
 	}
 	if _, err := mergeVirtualRelationRules(s, []VirtualRelationRule{{
 		Columns: []string{"owner_id"}, ParentTable: "eq_asset", ParentColumn: "id_",
-	}}); err != nil {
+	}}, virtualRelationOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -122,7 +122,7 @@ func TestMergeVirtualRelationRulesTableScope(t *testing.T) {
 		Columns:       []string{"asset_id"},
 		ParentTable:   "eq_asset",
 		ParentColumn:  "id_",
-	}}); err != nil {
+	}}, virtualRelationOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -146,7 +146,7 @@ func TestMergeVirtualRelationRulesSkipsTypeMismatch(t *testing.T) {
 
 	warnings, err := mergeVirtualRelationRules(s, []VirtualRelationRule{{
 		Columns: []string{"create_by"}, ParentTable: "pa_staff", ParentColumn: "id_",
-	}})
+	}}, virtualRelationOptions{})
 	if err != nil {
 		t.Fatalf("type mismatch must not stop generation: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestMergeDetectedRelationsFMSCrossModuleUniqueSuffix(t *testing.T) {
 			{Name: "sr_order", Columns: []*schema.Column{assetRef}},
 		}}
 
-		mergeDetectedRelations(s, strategy)
+		mergeDetectedRelations(s, strategy, nil)
 
 		if got, want := len(s.Relations), 1; got != want {
 			t.Fatalf("got %d relations, want %d", got, want)
@@ -257,7 +257,7 @@ func TestMergeDetectedRelationsFMSCrossModuleUniqueSuffix(t *testing.T) {
 			{Name: "sr_order", Columns: []*schema.Column{assetRef}},
 		}}
 
-		mergeDetectedRelations(s, strategy)
+		mergeDetectedRelations(s, strategy, nil)
 
 		if len(s.Relations) != 0 {
 			t.Fatalf("ambiguous cross-module candidates must not create a relation")
@@ -276,4 +276,320 @@ func assertRelation(t *testing.T, s *schema.Schema, childColumn, parentTable, de
 		}
 	}
 	t.Fatalf("relation for child column %s not found", childColumn)
+}
+
+func TestVirtualRelationIgnore(t *testing.T) {
+	strategy, err := SelectNamingStrategy("fms")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pk := func() *schema.Column { return &schema.Column{Name: "id_", Type: "bigint", PK: true} }
+	ref := func(name string) *schema.Column { return &schema.Column{Name: name, Type: "bigint"} }
+	s := &schema.Schema{Tables: []*schema.Table{
+		{Name: "pa_staff", Columns: []*schema.Column{pk()}},
+		{Name: "legacy_staff", Columns: []*schema.Column{pk()}},
+		{Name: "eq_asset", Columns: []*schema.Column{pk()}},
+		{Name: "eq_certificate", Columns: []*schema.Column{ref("asset_id"), ref("create_by")}},
+		{Name: "eq_asset_bak", Columns: []*schema.Column{ref("asset_id"), ref("create_by")}},
+		{Name: "sr_order", Columns: []*schema.Column{pk()}},
+		{Name: "sr_order_hrs", Columns: []*schema.Column{ref("order_id"), ref("create_by")}},
+		{Name: "sys_object", Columns: []*schema.Column{pk()}},
+		{Name: "sys_mq_record", Columns: []*schema.Column{ref("object_id")}},
+	}}
+	if err := mergeAdditionalRelations(s, []AdditionalRelation{{
+		Table: "sr_order_hrs", Columns: []string{"create_by"}, ParentTable: "legacy_staff", ParentColumns: []string{"id_"}, Def: "Manual Relation",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	ignores := newVirtualRelationIgnores(s, []VirtualRelationIgnore{
+		{Tables: []string{"*_bak"}},
+		{Tables: []string{"eq_certificate"}, Columns: []string{"asset_id"}},
+		{ParentTable: "sys_object"},
+		// Manual relations are never ignored, so this entry suppresses nothing.
+		{Tables: []string{"sr_order_hrs"}, Columns: []string{"create_by"}},
+	})
+	warnings, err := mergeVirtualRelationRules(s, []VirtualRelationRule{
+		{Columns: []string{"create_by"}, ParentTable: "pa_staff", ParentColumn: "id_"},
+	}, virtualRelationOptions{ignores: ignores})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected rule warnings: %v", warnings)
+	}
+	mergeDetectedRelations(s, strategy, ignores)
+
+	got := relationKeys(s)
+	want := []string{
+		"sr_order_hrs.create_by -> legacy_staff.id_",
+		"eq_certificate.create_by -> pa_staff.id_",
+		"sr_order_hrs.order_id -> sr_order.id_",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("relations =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	unused := ignores.unusedWarnings()
+	if len(unused) != 1 || unused[0] != "虚拟关系忽略项 4：未拦截任何关系，可能已过期" {
+		t.Fatalf("unused ignore warnings = %v", unused)
+	}
+}
+
+func TestVirtualRelationIgnoreStopsLowerPriorityDetection(t *testing.T) {
+	strategy, err := SelectNamingStrategy("fms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &schema.Schema{Tables: []*schema.Table{
+		{Name: "sr_order", Columns: []*schema.Column{{Name: "id_", Type: "bigint", PK: true}}},
+		{Name: "legacy_order", Columns: []*schema.Column{{Name: "id_", Type: "bigint", PK: true}}},
+		{Name: "sr_order_hrs", Columns: []*schema.Column{{Name: "order_id", Type: "bigint"}}},
+	}}
+	ignores := newVirtualRelationIgnores(s, []VirtualRelationIgnore{
+		{Tables: []string{"sr_order_hrs"}, Columns: []string{"order_id"}, ParentTable: "legacy_order"},
+	})
+	if _, err := mergeVirtualRelationRules(s, []VirtualRelationRule{
+		{Columns: []string{"order_id"}, ParentTable: "legacy_order", ParentColumn: "id_"},
+	}, virtualRelationOptions{ignores: ignores}); err != nil {
+		t.Fatal(err)
+	}
+	mergeDetectedRelations(s, strategy, ignores)
+
+	if len(s.Relations) != 0 {
+		t.Fatalf("an ignored rule match must not fall back to automatic detection: %v", relationKeys(s))
+	}
+	if unused := ignores.unusedWarnings(); len(unused) != 0 {
+		t.Fatalf("unexpected unused ignore warnings: %v", unused)
+	}
+}
+
+func TestVirtualRelationIgnoreSilencesTypeMismatch(t *testing.T) {
+	s := &schema.Schema{Tables: []*schema.Table{
+		{Name: "pa_staff", Columns: []*schema.Column{{Name: "id_", Type: "bigint(20)", PK: true}}},
+		{Name: "fm_user_form_data", Columns: []*schema.Column{{Name: "create_by", Type: "varchar(255)"}}},
+	}}
+	ignores := newVirtualRelationIgnores(s, []VirtualRelationIgnore{
+		{Tables: []string{"fm_user_form_data"}, Columns: []string{"create_by"}},
+	})
+	warnings, err := mergeVirtualRelationRules(s, []VirtualRelationRule{
+		{Columns: []string{"create_by"}, ParentTable: "pa_staff", ParentColumn: "id_"},
+	}, virtualRelationOptions{ignores: ignores})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 || len(s.Relations) != 0 {
+		t.Fatalf("warnings = %v, relations = %v; want both empty", warnings, relationKeys(s))
+	}
+	if unused := ignores.unusedWarnings(); len(unused) != 0 {
+		t.Fatalf("an entry that silences a mismatch is in use: %v", unused)
+	}
+}
+
+func TestMergeVirtualRelationRulesSelfReference(t *testing.T) {
+	s := &schema.Schema{Tables: []*schema.Table{
+		{Name: "org_location", Columns: []*schema.Column{
+			{Name: "id_", Type: "bigint", PK: true},
+			{Name: "parent_id", Type: "bigint"},
+		}},
+		{Name: "sys_menus", Columns: []*schema.Column{
+			{Name: "id_", Type: "bigint", PK: true},
+			{Name: "parent_id", Type: "bigint"},
+		}},
+		{Name: "sys_menus_root", Columns: []*schema.Column{{Name: "id_", Type: "bigint", PK: true}}},
+		{Name: "sys_tree_node", Columns: []*schema.Column{
+			{Name: "code", Type: "varchar(50)", PK: true},
+			{Name: "parent_id", Type: "bigint"},
+		}},
+	}}
+	if err := mergeAdditionalRelations(s, []AdditionalRelation{{
+		Table: "sys_menus", Columns: []string{"parent_id"}, ParentTable: "sys_menus_root", ParentColumns: []string{"id_"}, Def: "Manual Relation",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	warnings, err := mergeVirtualRelationRules(s, []VirtualRelationRule{
+		{Columns: []string{"parent_id"}, SelfReference: true, ParentColumn: "id_", Def: "上级 → 本表"},
+	}, virtualRelationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := relationKeys(s)
+	want := []string{
+		"sys_menus.parent_id -> sys_menus_root.id_",
+		"org_location.parent_id -> org_location.id_",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("relations =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if s.Relations[1].Def != "上级 → 本表" {
+		t.Fatalf("self reference def = %q", s.Relations[1].Def)
+	}
+	if len(warnings) != 1 || warnings[0] != "虚拟关系规则 1：sys_tree_node 没有主键字段 id_，已跳过该关系" {
+		t.Fatalf("warnings = %v", warnings)
+	}
+}
+
+func TestMergeVirtualRelationRulesSelfReferenceValidation(t *testing.T) {
+	s := &schema.Schema{}
+	tests := []struct {
+		name string
+		rule VirtualRelationRule
+		want string
+	}{
+		{"parent table", VirtualRelationRule{Columns: []string{"parent_id"}, SelfReference: true, ParentTable: "org_location", ParentColumn: "id_"}, "parentTable must be empty when selfReference is true"},
+		{"parent column", VirtualRelationRule{Columns: []string{"parent_id"}, SelfReference: true}, "parentColumn is required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := mergeVirtualRelationRules(s, []VirtualRelationRule{tt.rule}, virtualRelationOptions{})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got error %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSameColumnTypeIgnoreIntegerWidth(t *testing.T) {
+	tests := []struct {
+		child, parent string
+		ignoreWidth   bool
+		want          bool
+	}{
+		{"bigint(20)", "bigint(20)", false, true},
+		{"bigint(25)", "bigint(20)", false, false},
+		{"bigint(25)", "bigint(20)", true, true},
+		{"BIGINT(20)", "bigint", true, true},
+		{"int(11)", "int(10)", true, true},
+		{"tinyint(1)", "tinyint(4)", true, true},
+		{"bigint(20) unsigned", "bigint(25) unsigned", true, true},
+		{"bigint(20) unsigned", "bigint(20)", true, false},
+		{"int(11)", "bigint(11)", true, false},
+		{"varchar(50)", "varchar(100)", true, false},
+	}
+	for _, tt := range tests {
+		got := sameColumnType(&schema.Column{Type: tt.child}, &schema.Column{Type: tt.parent}, tt.ignoreWidth)
+		if got != tt.want {
+			t.Errorf("sameColumnType(%q, %q, %v) = %v, want %v", tt.child, tt.parent, tt.ignoreWidth, got, tt.want)
+		}
+	}
+}
+
+func TestModifySchemaVirtualRelationOptions(t *testing.T) {
+	newSchema := func() *schema.Schema {
+		return &schema.Schema{Tables: []*schema.Table{
+			{Name: "eq_asset", Columns: []*schema.Column{{Name: "id_", Type: "bigint(20)", PK: true}}},
+			{Name: "sr_order", Columns: []*schema.Column{
+				{Name: "id_", Type: "bigint(20)", PK: true},
+				{Name: "parent_id", Type: "bigint(25)"},
+				// Only the unique suffix fallback could map this to eq_asset.
+				{Name: "asset_id", Type: "bigint(20)"},
+			}},
+			{Name: "sr_order_hrs", Columns: []*schema.Column{{Name: "order_id", Type: "bigint(25)"}}},
+			{Name: "sr_order_bak", Columns: []*schema.Column{{Name: "order_id", Type: "bigint(20)"}}},
+		}}
+	}
+	newConfig := func(t *testing.T) *Config {
+		t.Helper()
+		c, err := New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.DocPath = filepath.Join(t.TempDir(), "docs", "database")
+		suffixMatch := false
+		c.DetectVirtualRelations = DetectVirtualRelations{
+			Enabled:            true,
+			Strategy:           "fms",
+			SuffixMatch:        &suffixMatch,
+			IgnoreIntegerWidth: true,
+			Rules: []VirtualRelationRule{
+				{Columns: []string{"parent_id"}, SelfReference: true, ParentColumn: "id_"},
+			},
+			Ignore: []VirtualRelationIgnore{
+				{Tables: []string{"*_bak"}},
+				{Tables: []string{"retired_*"}},
+			},
+		}
+		return c
+	}
+	readLog := func(t *testing.T, c *Config) string {
+		t.Helper()
+		content, err := os.ReadFile(filepath.Join(filepath.Dir(c.DocPath), VirtualRelationWarningsFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+
+	t.Run("relations and unused entries", func(t *testing.T) {
+		c := newConfig(t)
+		s := newSchema()
+		if err := c.ModifySchema(s); err != nil {
+			t.Fatal(err)
+		}
+		got := relationKeys(s)
+		want := []string{
+			"sr_order.parent_id -> sr_order.id_",
+			"sr_order_hrs.order_id -> sr_order.id_",
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("relations =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if got, want := readLog(t, c), "警告：虚拟关系忽略项 2：未拦截任何关系，可能已过期\n"; got != want {
+			t.Fatalf("warning log = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("table filters skip the unused check", func(t *testing.T) {
+		c := newConfig(t)
+		c.Include = []string{"sr_order", "sr_order_hrs"}
+		if err := c.ModifySchema(newSchema()); err != nil {
+			t.Fatal(err)
+		}
+		if got := readLog(t, c); got != "" {
+			t.Fatalf("warning log = %q, want empty", got)
+		}
+	})
+}
+
+func TestValidateVirtualRelationOptions(t *testing.T) {
+	suffixMatch := false
+	tests := []struct {
+		name    string
+		detect  DetectVirtualRelations
+		wantErr string
+	}{
+		{"suffixMatch with fms", DetectVirtualRelations{Strategy: "fms", SuffixMatch: &suffixMatch}, ""},
+		{"suffixMatch with another strategy", DetectVirtualRelations{Strategy: "default", SuffixMatch: &suffixMatch}, "suffixMatch is only supported by the fms strategy"},
+		{"ignore by parent table", DetectVirtualRelations{Ignore: []VirtualRelationIgnore{{ParentTable: "sys_object"}}}, ""},
+		{"empty ignore entry", DetectVirtualRelations{Ignore: []VirtualRelationIgnore{{Tables: []string{"tmp_*"}}, {}}}, "detectVirtualRelations.ignore[1] must specify tables, columns, or parentTable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.DetectVirtualRelations = tt.detect
+			err = c.validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("got error %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func relationKeys(s *schema.Schema) []string {
+	keys := make([]string, 0, len(s.Relations))
+	for _, r := range s.Relations {
+		keys = append(keys, r.Table.Name+"."+r.Columns[0].Name+" -> "+r.ParentTable.Name+"."+r.ParentColumns[0].Name)
+	}
+	return keys
 }

@@ -25,6 +25,8 @@ type NamingStrategy struct {
 	RequireParentPK        bool
 	RequireSameType        bool
 	AllowUniqueTableSuffix bool
+	// IgnoreIntegerWidth makes RequireSameType accept integer types that differ only in display width.
+	IgnoreIntegerWidth bool
 }
 
 // SelectNamingStrategy sets the naming strategy.

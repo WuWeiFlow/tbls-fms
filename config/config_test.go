@@ -590,7 +590,7 @@ func Test_mergeDetectedRelations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mergeDetectedRelations(tt.args.s, strategy)
+			mergeDetectedRelations(tt.args.s, strategy, nil)
 			if !reflect.DeepEqual(tt.args.s.Relations, tt.want.r) {
 				t.Errorf("got: %#v\nwant: %#v", tt.args.s.Relations, tt.want.r)
 			}
